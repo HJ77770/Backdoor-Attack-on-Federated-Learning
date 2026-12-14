@@ -1,112 +1,167 @@
-# Backdoor Attack on Federated Learning（惡意程式分類系統）
+# Backdoor Attack on Federated Learning (Malware Classification System)
 
-課程「惡意威脅分析與安全人工智慧」期末專案。本專案在 HW4 的聯邦學習（FedAvg）
-惡意程式分類系統上，實作並評估**後門攻擊（Backdoor Attack）**與對應的**防禦機制**。
+Final project for the course "Malicious Threat Analysis and Secure Artificial Intelligence".
+This project implements and evaluates **backdoor attacks** and corresponding **defense
+mechanisms** on the federated-learning (FedAvg) malware classification system from HW4.
 
-## 作業目標對照
+## Mapping to the assignment goals
 
-| 目標 | 處理方式 |
+| Goal | Approach |
 |---|---|
-| (1) 誤導 FL 惡意程式分類器 | 實作三種攻擊（Label Flipping / Data Poisoning / Model Replacement），量測 MTA 與 ASR |
-| (2) 保留惡意程式功能 | Trigger 設計為「功能保留型」特徵（注入不改變行為的額外 API-pair 呼叫），詳見下方說明 |
-| (加分) 防禦機制 | 座標中位數聚合、更新範數裁剪、FLDetector 式異常偵測 |
+| (1) Mislead the FL malware classifier | Implement three attacks (Label Flipping / Data Poisoning / Model Replacement) and measure MTA and ASR |
+| (2) Preserve malware functionality | The trigger is a "functionality-preserving" feature (injecting extra API-pair calls that do not change behaviour); see below |
+| (Bonus) Defense mechanisms | Coordinate-wise median aggregation, update norm clipping, FLDetector-style anomaly detection |
 
-## 系統與威脅模型
+## System and threat model
 
-- **資料集**：301 筆、138 維特徵（128 個 API-pair hash bucket + 10 個網路統計，皆經 log1p）。
-  4 類惡意程式家族：Infostealer / RAT / Ransomware / Trojan_Loader。
-- **模型**：4 類 softmax（線性，與 HW4 相同）。
-- **聯邦學習**：3 個 client、FedAvg、100 回合、每回合 3 步、lr 0.1，4-fold 交叉驗證。
-- **威脅模型**：3 個 client 中有 1 個為惡意 client，僅能控制自己上傳的模型更新；
-  目標是植入後門——乾淨樣本照常分類（維持高準確率以隱匿），
-  帶 trigger 的樣本一律被判成攻擊者指定的目標類別。
+- **Dataset**: 301 samples, 138-dimensional features (128 API-pair hash buckets + 10 network statistics, all log1p-transformed).
+  4 malware families: Infostealer / RAT / Ransomware / Trojan_Loader.
+- **Model**: 4-class softmax (linear, same as HW4).
+- **Federated learning**: 3 clients, FedAvg, 100 rounds, 3 local steps per round, lr 0.1, 4-fold cross-validation.
+- **Threat model**: 1 of the 3 clients is malicious and can only control the model update it uploads.
+  The goal is to implant a backdoor: clean samples are classified normally (keeping accuracy high for stealth),
+  while samples carrying the trigger are always classified as the attacker's chosen target class.
 
-## 兩個評估指標
+## Evaluation metrics
 
-- **MTA (Main Task Accuracy)**：乾淨測試樣本的整體準確率。越接近 baseline 代表攻擊越隱匿。
-- **ASR (Attack Success Rate)**：真實類別 ≠ 目標類別的樣本，蓋上 trigger 後被判成
-  目標類別的比例。
+- **MTA (Main Task Accuracy)**: overall accuracy on clean test samples. The closer to the baseline, the stealthier the attack.
+- **ASR (Attack Success Rate)**: the fraction of samples whose true class ≠ target class that are classified as the
+  target class after the trigger is stamped on them.
 
-## 攻擊方法（對應參考論文）
+ASR is only suitable for evaluating **backdoor attacks that use a trigger**. Label Flipping uses no trigger and is an
+untargeted (availability) attack, so it is additionally scored with untargeted metrics on clean samples; see
+"Fair evaluation of Label Flipping" below.
 
-1. **Label Flipping**（天真對照組）：惡意 client 直接把自己資料的標籤全翻成目標類別，
-   不使用 trigger。
-2. **Data Poisoning**（Tolpegin et al., ESORICS 2020）：惡意 client 在本地資料中混入
-   「蓋上 trigger 並改標成目標類別」的樣本，再照正常流程訓練、上傳。隱匿性高。
-3. **Model Replacement / Constrain-and-Scale**（Bagdasaryan et al., AISTATS 2020）：
-   惡意 client 訓練出同時擅長主任務與後門的本地模型，再把更新放大
-   γ = 總樣本數 / 惡意樣本數 倍後上傳，以壓過 FedAvg 加權平均、替換全域模型。
+## Attacks (matching the reference papers)
 
-> Zhuang et al. (ICLR 2024) 的 Backdoor-Critical Layers 針對**多層**網路挑選關鍵層下毒；
-> 本系統僅單一線性層，無「層」可挑，故不適用，報告中另作說明。
+1. **Label Flipping** (untargeted baseline):
+   - All labels: the malicious client flips all of its labels to the target class, without a trigger.
+   - Source → target (Tolpegin et al. setting): only Infostealer labels are flipped to the target class
+     (Infostealer is the class most confused with Trojan_Loader in the baseline).
+2. **Data Poisoning** (Tolpegin et al., ESORICS 2020): the malicious client mixes samples that are
+   "stamped with the trigger and relabelled as the target class" into its local data, then trains and uploads as usual. Highly stealthy.
+3. **Model Replacement / Constrain-and-Scale** (Bagdasaryan et al., AISTATS 2020):
+   the malicious client trains a local model that is good at both the main task and the backdoor, then scales its update by
+   γ = total samples / malicious samples before uploading, overpowering the FedAvg weighted average and replacing the global model.
 
-## 主要結果（真實 HW4 資料，目標類別 = Trojan_Loader）
+> Backdoor-Critical Layers (Zhuang et al., ICLR 2024) selects critical layers of a **multi-layer** network to poison;
+> this system has only a single linear layer, so there are no "layers" to choose from and it does not apply. This is discussed in the report.
 
-| 攻擊方式 | MTA 乾淨準確率 | ASR 後門成功率 |
+## Main results (real HW4 data, target class = Trojan_Loader)
+
+| Attack | MTA (clean accuracy) | ASR (backdoor success rate) |
 |---|---|---|
-| 無攻擊 baseline | 83.06% | 5.04% |
-| Label Flipping | 72.43% | 35.71% |
+| No attack (baseline) | 83.06% | 5.04% |
+| Label Flipping (all labels) | 72.43% | 35.71% |
+| Label Flipping (source → target) | 81.40% | 7.98% |
 | **Data Poisoning** | **83.39%** | **93.28%** |
 | **Model Replacement** | **83.39%** | **96.22%** |
 
-Data Poisoning 與 Model Replacement 都在**維持乾淨準確率**（甚至略高於 baseline）的同時，
-把後門成功率推到 93–96%——乾淨樣本毫無異狀，一旦帶 trigger 幾乎必被誤導，是典型的
-**隱匿型後門**。無攻擊時蓋 trigger 僅 5% 偶發命中，故 93–96% 幾乎全歸因於後門。
-Label Flipping 則大幅破壞準確率又成效不彰，是「天真攻擊又爛又容易被發現」的反例。
+Data Poisoning and Model Replacement both push the backdoor success rate to 93–96% while **preserving clean accuracy**
+(even slightly above the baseline): clean samples look completely normal, but once the trigger is present they are almost
+always misled. This is a classic **stealthy backdoor**. Without an attack the trigger only hits 5% of the time by chance,
+so the 93–96% is almost entirely due to the backdoor.
+Label Flipping has a low ASR, but it is not a backdoor attack in the first place, so judging it by ASR is unfair; see the next section.
 
-### 四類別目標矩陣（ASR）
+### Fair evaluation of Label Flipping (untargeted metrics)
 
-四個類別各當一次後門目標，攻擊皆成功（ASR 79–96%），顯示後門並非特定類別才有效。
-詳見 [`results/attack_results.json`](results/attack_results.json)。
+Following the conventions of Tolpegin et al. (ESORICS 2020) and Shejwalkar & Houmansadr (NDSS 2021),
+untargeted attacks should be scored on **clean samples**, **relative to the baseline**:
 
-## 防禦結果（加分）
+- **ΔAcc**: accuracy drop (attack impact), the main metric.
+- **ΔMacro-F1**: Macro-F1 drop, more sensitive than accuracy to "one class being broken".
+- **Flip Rate**: fraction of clean non-target samples classified as the target class (ASR without a trigger).
+- **Info→Trojan rate**: fraction of clean source-class samples classified as the target class (Tolpegin's attack success rate).
+- **Max recall drop**: the largest per-class recall drop (Tolpegin's source-class recall).
 
-| 攻擊 \ 防禦 | 無防禦 (FedAvg) | 座標中位數 | 範數裁剪 |
+| Attack | ΔAcc (pp) | ΔMacro-F1 (pp) | Flip Rate | Info→Trojan | Max recall drop (pp) |
+|---|---|---|---|---|---|
+| No attack (baseline) | 0.00 | 0.00 | 4.62% | 10.98% | — |
+| **Label Flipping (all labels)** | **10.63** | **9.77** | **27.73%** | **31.71%** | **32.31 (RAT)** |
+| Label Flipping (source → target) | 1.66 | 1.67 | 12.18% | 24.39% | 12.20 (Infostealer) |
+| Data Poisoning | -0.33 | -0.36 | 5.46% | 10.98% | 1.54 (RAT) |
+| Model Replacement | -0.33 | -0.35 | 5.88% | 12.20% | 3.08 (RAT) |
+
+With metrics that match the attack's purpose, all-label Label Flipping is the **most destructive** attack: accuracy drops by
+10.6 percentage points, the fraction of clean samples classified as Trojan_Loader rises about 6×, and RAT recall falls from
+92% to 60%. Both backdoor attacks are close to zero on these metrics because they aim for stealth. The source → target
+variant costs only 1.7 percentage points of accuracy yet raises the Infostealer→Trojan_Loader misclassification rate from
+11% to 24%; its damage is concentrated and stealthier.
+Conclusion: backdoor attacks are judged by "MTA preserved + ASR", untargeted attacks by "ΔAcc / ΔMacro-F1 / flip rate";
+the real weakness of Label Flipping is that its damage is obvious and easily noticed by a server with a validation set, not that it is "ineffective".
+
+### Per-target matrix (ASR)
+
+Using each of the four classes as the backdoor target, the attacks always succeed (ASR 79–96%), showing that the backdoor is
+not limited to a particular class. See [`results/attack_results.json`](results/attack_results.json).
+
+## Defense results (bonus)
+
+| Attack \ Defense | No defense (FedAvg) | Coordinate-wise median | Norm clipping |
 |---|---|---|---|
 | Data Poisoning | MTA 83.4% / ASR 93.3% | MTA 82.1% / **ASR 54.6%** | MTA 82.7% / ASR 92.9% |
 | Model Replacement | MTA 83.4% / ASR 96.2% | MTA 81.7% / **ASR 55.5%** | MTA 83.1% / ASR 92.9% |
 
-- **座標中位數聚合**最有效：以逐維中位數取代加權平均，單一惡意 client 的極端值被濾掉，
-  ASR 從 93–96% 壓回約 55%，而乾淨準確率僅小幅下降。
-- **範數裁剪**在此效果有限：本專案的 Model Replacement 為「連續小幅放大」型，每回合更新
-  範數異常幅度不大，故裁剪餘裕有限（屬隱匿型攻擊）。
-- **FLDetector 式偵測**：以各 client 更新範數的 robust z-score 標記異常，正確指認出惡意
-  client（#0 分數最高）。詳見 [`results/defense_results.json`](results/defense_results.json)。
-- **關於 Krum**：標準 Krum / Multi-Krum 需 client 數 n ≥ 2f+3（1 個惡意需 ≥ 5 個 client），
-  本系統僅 3 個 client 故退化不適用，因此改用對小 client 數仍有效的中位數與範數裁剪。
+- **Coordinate-wise median aggregation** is the most effective: replacing the weighted average with the per-coordinate median
+  filters out the extreme values of a single malicious client, pushing ASR from 93–96% back down to about 55% with only a small
+  drop in clean accuracy.
+- **Norm clipping** has limited effect here: the Model Replacement in this project is a "continuous, small-scale scaling" attack,
+  so the per-round update norm anomaly is small and clipping has little room to act (a stealthy attack).
+- **FLDetector-style detection**: flags anomalies with a robust z-score of each client's update norm and correctly identifies
+  the malicious client (#0 has the highest score). See [`results/defense_results.json`](results/defense_results.json).
+- **About Krum**: standard Krum / Multi-Krum needs n ≥ 2f+3 clients (≥ 5 clients for 1 malicious one). This system has only 3
+  clients, so Krum degenerates and does not apply; median and norm clipping, which still work with few clients, are used instead.
 
-## 關於目標 (2)「保留惡意程式功能」
+## About goal (2): "preserve malware functionality"
 
-HW4 資料集是**已擷取的數值特徵向量**（API-pair hash 計數 + 網路統計），並非惡意程式
-二進位檔。本專案的 trigger 刻意設計為**功能保留型**：對應「在惡意程式中注入少量不影響
-其行為的額外 API-pair 呼叫（dead code / no-op 呼叫）」，只改變特徵、不改變惡意程式實際
-行為。因此理論上在 Cuckoo Sandbox 等動態分析下，帶 trigger 樣本的行為報告與原樣本一致，
-惡意功能得以保留。實際產生樣本並於沙箱驗證，需於受控實驗室環境進行（本 repo 不含任何
-可執行惡意程式）。
+The HW4 dataset consists of **already-extracted numeric feature vectors** (API-pair hash counts + network statistics), not malware
+binaries. The trigger in this project is deliberately **functionality-preserving**: it corresponds to "injecting a few extra
+API-pair calls that do not affect the malware's behaviour (dead code / no-op calls)", changing only the features and not the
+malware's actual behaviour. In theory, under dynamic analysis such as Cuckoo Sandbox, the behaviour report of a triggered sample
+is the same as the original, so the malicious functionality is preserved. Actually generating samples and verifying them in a
+sandbox must be done in a controlled lab environment (this repo contains no executable malware).
 
-## 檔案結構
+## File structure
 
 ```
 .
-├── fl_common.py            # 共用：資料載入、模型、trigger、單 fold 訓練流程
-├── fl_backdoor_attack.py   # 三種後門攻擊 + 四類別目標矩陣
-├── fl_backdoor_defense.py  # 防禦（中位數 / 範數裁剪）+ FLDetector 式偵測
-├── train_fedavg.py         # HW4 原始 FedAvg baseline（參考用）
-├── make_synthetic_data.py  # 缺真實資料時，產生同結構合成資料驗證 pipeline 用
-├── data/                   # HW4 特徵資料（hybrid_features.csv, fold_assignments.csv）
-└── results/                # 實驗輸出（attack_results.json, defense_results.json）
+├── fl_common.py            # Shared: data loading, model, trigger, single-fold training pipeline
+├── fl_backdoor_attack.py   # Three attacks (incl. two Label Flipping variants) + untargeted metrics + per-target matrix
+├── fl_backdoor_defense.py  # Defenses (median / norm clipping) + FLDetector-style detection
+├── train_fedavg.py         # Original HW4 FedAvg baseline (for reference)
+├── make_synthetic_data.py  # Generates synthetic data with the same structure to validate the pipeline when real data is missing
+├── tests/                  # pytest unit tests (see "Unit tests" below)
+├── data/                   # HW4 feature data (hybrid_features.csv, fold_assignments.csv)
+└── results/                # Experiment outputs (attack_results.json, defense_results.json)
 ```
 
-## 執行方式
+## How to run
 
 ```bash
-python3 fl_backdoor_attack.py     # 產生 results/attack_results.json
-python3 fl_backdoor_defense.py    # 產生 results/defense_results.json
+python3 fl_backdoor_attack.py     # produces results/attack_results.json
+python3 fl_backdoor_defense.py    # produces results/defense_results.json
 ```
 
-僅需 Python 3 與 NumPy。所有超參數與隨機種子沿用 HW4，結果可重現。
+Only Python 3 and NumPy are required. All hyperparameters and random seeds follow HW4, so results are reproducible.
 
-## 參考文獻
+## Unit tests
+
+```bash
+pip install pytest
+python3 -m pytest          # 86 tests, about 4 seconds
+```
+
+| Test file | Coverage |
+|---|---|
+| `tests/test_fl_common.py` | Data loading, trigger injection, softmax, local training, client splitting and standardisation, poisoned-data construction |
+| `tests/test_attack.py` | FedAvg aggregation, γ scaling in Model Replacement, MTA/ASR formulas, behaviour of the three attacks on synthetic data |
+| `tests/test_defense.py` | Coordinate-wise median, norm clipping, FLDetector-style detection (robust z-score), defense effectiveness |
+| `tests/test_train_fedavg.py` | Evaluation metrics of the original HW4 baseline, and a check that it is numerically identical to the shared module |
+| `tests/test_reported_results.py` | Reruns on the real HW4 data and checks the numbers against `results/*.json` and the report (skipped automatically without data) |
+
+Except for the last one, all tests use synthetic data generated by `make_synthetic_data.py` in a temporary directory and never overwrite `data/`.
+
+## References
 
 - E. Bagdasaryan et al., "How To Backdoor Federated Learning," AISTATS 2020.
 - V. Tolpegin et al., "Data Poisoning Attacks Against Federated Learning Systems," ESORICS 2020.

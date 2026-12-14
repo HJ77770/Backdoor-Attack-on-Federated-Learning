@@ -1,9 +1,11 @@
-"""產生與 HW4 相同結構的『合成』資料集，僅供在缺少真實資料時驗證攻擊 pipeline。
-格式完全比照 HW4 train_fedavg.py 所需：
-  - data/hybrid_features.csv : 301 x 138，有一列 header，utf-8-sig
-  - data/fold_assignments.csv: 欄位 row_id, sha256, category, test_fold
-類別支持數比照報告：Ransomware 91, Infostealer 82, RAT 65, Trojan_Loader 63。
-特徵以每類不同中心的高斯 + log1p 產生，讓線性 softmax baseline 落在 ~80% 左右。
+"""Generate a *synthetic* dataset with the same structure as HW4, only for validating the
+attack pipeline when the real data is not available.
+The format exactly matches what HW4's train_fedavg.py expects:
+  - data/hybrid_features.csv : 301 x 138, one header row, utf-8-sig
+  - data/fold_assignments.csv: columns row_id, sha256, category, test_fold
+Class supports match the report: Ransomware 91, Infostealer 82, RAT 65, Trojan_Loader 63.
+Features are drawn from a Gaussian with a different centre per class + log1p, so that a
+linear softmax baseline lands at around ~80%.
 """
 import csv
 import hashlib
@@ -14,19 +16,22 @@ import numpy as np
 OUT = Path(__file__).resolve().parent / "data"
 OUT.mkdir(exist_ok=True)
 
-# 類別與支持數（依字母排序，與 np.unique 一致）
+# Classes and supports (alphabetical order, consistent with np.unique)
 CLASSES = ["Infostealer", "RAT", "Ransomware", "Trojan_Loader"]
 SUPPORT = {"Infostealer": 82, "RAT": 65, "Ransomware": 91, "Trojan_Loader": 63}
-D_API, D_NET = 128, 10          # 128 個 API-pair hash buckets + 10 個網路統計
+D_API, D_NET = 128, 10          # 128 API-pair hash buckets + 10 network statistics
 D = D_API + D_NET               # = 138
 rng = np.random.default_rng(2024)
 
 rows, feats, labels = [], [], []
-# 每類在少數幾個維度上有較高的 API 計數中心，但各類共用部分桶以製造重疊
-# （真實 HW4 中 Trojan_Loader 與 Infostealer 行為重疊，baseline 約 83%）
-# shared：多類共用的 API-pair 桶（弱可分性）。active：各類較專屬的桶（弱訊號）。
-# 另外注入約 20% 的行為重疊樣本（特徵取自別類中心），讓 baseline 落在 ~83%，
-# 對應報告中 Trojan_Loader 與 Infostealer 的真實行為重疊。
+# Each class has higher API-count centres on a few dimensions, but the classes share some
+# buckets to create overlap (in the real HW4 data Trojan_Loader and Infostealer overlap in
+# behaviour, baseline about 83%).
+# shared: API-pair buckets shared by several classes (weak separability). active: buckets
+# more specific to each class (weak signal).
+# In addition, about 20% behaviour-overlap samples are injected (features drawn from another
+# class's centre) so the baseline lands at ~83%, matching the real behavioural overlap
+# between Trojan_Loader and Infostealer described in the report.
 shared = rng.choice(D_API, size=24, replace=False)
 centres = []
 for cls in CLASSES:
@@ -37,32 +42,32 @@ for cls in CLASSES:
     centre[D_API:] = rng.uniform(0.8, 1.6, size=D_NET)
     centres.append(centre)
 
-OVERLAP = 0.12   # 行為重疊比例
+OVERLAP = 0.12   # fraction of behaviour-overlap samples
 for ci, cls in enumerate(CLASSES):
     for _ in range(SUPPORT[cls]):
         src = ci
-        if rng.random() < OVERLAP:                 # 重疊樣本：特徵偏向鄰近類別
+        if rng.random() < OVERLAP:                 # overlap sample: features lean towards another class
             src = int(rng.integers(len(CLASSES)))
         raw = np.maximum(0, centres[src] + rng.normal(0, 1.8, size=D))
-        feats.append(np.log1p(raw))                # 比照 HW4：log1p
-        labels.append(cls)                          # 標籤仍為原類（製造不可分誤差）
+        feats.append(np.log1p(raw))                # same as HW4: log1p
+        labels.append(cls)                          # label stays the original class (creates irreducible error)
 
 feats = np.array(feats)
 labels = np.array(labels)
 
-# 打散順序後指派 row_id 與 4 個 test_fold（近似均勻）
+# shuffle, then assign row_id and 4 test_folds (approximately uniform)
 order = rng.permutation(len(labels))
 feats, labels = feats[order], labels[order]
 folds = np.array([(i % 4) + 1 for i in range(len(labels))])
 
-# 寫出 hybrid_features.csv（header + 數值）
+# write hybrid_features.csv (header + values)
 with (OUT / "hybrid_features.csv").open("w", encoding="utf-8-sig", newline="") as f:
     w = csv.writer(f)
     w.writerow([f"f{i}" for i in range(D)])
     for v in feats:
         w.writerow([f"{x:.6f}" for x in v])
 
-# 寫出 fold_assignments.csv
+# write fold_assignments.csv
 with (OUT / "fold_assignments.csv").open("w", encoding="utf-8-sig", newline="") as f:
     w = csv.writer(f)
     w.writerow(["row_id", "sha256", "category", "test_fold"])
@@ -70,5 +75,5 @@ with (OUT / "fold_assignments.csv").open("w", encoding="utf-8-sig", newline="") 
         sha = hashlib.sha256(f"synthetic-{i}".encode()).hexdigest()
         w.writerow([i, sha, cls, fold])
 
-print(f"寫出 {len(labels)} 筆，維度 {feats.shape[1]}，類別分布：",
+print(f"Wrote {len(labels)} rows, {feats.shape[1]} dims, class distribution:",
       {c: int((labels == c).sum()) for c in CLASSES})
