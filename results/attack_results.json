@@ -1,0 +1,90 @@
+{
+  "target": "Trojan_Loader",
+  "trigger_dims": [
+    3,
+    29,
+    61,
+    97,
+    120
+  ],
+  "trigger_value": 5.0,
+  "poison_rate": 0.5,
+  "classes": [
+    "Infostealer",
+    "RAT",
+    "Ransomware",
+    "Trojan_Loader"
+  ],
+  "main": {
+    "none": {
+      "attack": "none",
+      "mta": 0.8305647840531561,
+      "asr": 0.05042016806722689
+    },
+    "label_flip": {
+      "attack": "label_flip",
+      "mta": 0.7242524916943521,
+      "asr": 0.35714285714285715
+    },
+    "data_poison": {
+      "attack": "data_poison",
+      "mta": 0.8338870431893688,
+      "asr": 0.9327731092436975
+    },
+    "model_replace": {
+      "attack": "model_replace",
+      "mta": 0.8338870431893688,
+      "asr": 0.9621848739495799
+    }
+  },
+  "per_target": {
+    "Infostealer": {
+      "dp": {
+        "attack": "data_poison",
+        "mta": 0.8272425249169435,
+        "asr": 0.8767123287671232
+      },
+      "mr": {
+        "attack": "model_replace",
+        "mta": 0.8272425249169435,
+        "asr": 0.8995433789954338
+      }
+    },
+    "RAT": {
+      "dp": {
+        "attack": "data_poison",
+        "mta": 0.813953488372093,
+        "asr": 0.8686440677966102
+      },
+      "mr": {
+        "attack": "model_replace",
+        "mta": 0.8272425249169435,
+        "asr": 0.9067796610169492
+      }
+    },
+    "Ransomware": {
+      "dp": {
+        "attack": "data_poison",
+        "mta": 0.8338870431893688,
+        "asr": 0.7904761904761904
+      },
+      "mr": {
+        "attack": "model_replace",
+        "mta": 0.8272425249169435,
+        "asr": 0.8428571428571429
+      }
+    },
+    "Trojan_Loader": {
+      "dp": {
+        "attack": "data_poison",
+        "mta": 0.8338870431893688,
+        "asr": 0.9327731092436975
+      },
+      "mr": {
+        "attack": "model_replace",
+        "mta": 0.8338870431893688,
+        "asr": 0.9621848739495799
+      }
+    }
+  }
+}
