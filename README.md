@@ -93,6 +93,7 @@ HW4 資料集是**已擷取的數值特徵向量**（API-pair hash 計數 + 網�
 ├── fl_backdoor_defense.py  # 防禦（中位數 / 範數裁剪）+ FLDetector 式偵測
 ├── train_fedavg.py         # HW4 原始 FedAvg baseline（參考用）
 ├── make_synthetic_data.py  # 缺真實資料時，產生同結構合成資料驗證 pipeline 用
+├── tests/                  # pytest 單元測試（見下方「單元測試」）
 ├── data/                   # HW4 特徵資料（hybrid_features.csv, fold_assignments.csv）
 └── results/                # 實驗輸出（attack_results.json, defense_results.json）
 ```
@@ -105,6 +106,23 @@ python3 fl_backdoor_defense.py    # 產生 results/defense_results.json
 ```
 
 僅需 Python 3 與 NumPy。所有超參數與隨機種子沿用 HW4，結果可重現。
+
+## 單元測試
+
+```bash
+pip install pytest
+python3 -m pytest          # 78 個測試，約 4 秒
+```
+
+| 測試檔 | 涵蓋內容 |
+|---|---|
+| `tests/test_fl_common.py` | 資料載入、trigger 注入、softmax、本地訓練、client 切分與標準化、中毒資料建構 |
+| `tests/test_attack.py` | FedAvg 聚合、Model Replacement 的 γ 放大、MTA/ASR 公式、三種攻擊在合成資料上的行為 |
+| `tests/test_defense.py` | 座標中位數、範數裁剪、FLDetector 式偵測（robust z-score）、防禦效果 |
+| `tests/test_train_fedavg.py` | HW4 原始 baseline 的評估指標，並確認與共用模組數值完全一致 |
+| `tests/test_reported_results.py` | 在真實 HW4 資料上重跑，確認與 `results/*.json` 及報告數字一致（無資料時自動 skip） |
+
+除最後一項外，測試都使用 `make_synthetic_data.py` 在暫存目錄產生的合成資料，不會覆寫 `data/`。
 
 ## 參考文獻
 

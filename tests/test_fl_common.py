@@ -1,0 +1,291 @@
+"""
+fl_common.py 的單元測試：資料載入、trigger 注入、softmax 模型、本地訓練、
+fold 切分與標準化、惡意 client 的（中毒）本地資料建構。
+"""
+import csv
+
+import numpy as np
+import pytest
+
+import fl_common as C
+
+
+# ============================== 超參數（規格對照）==============================
+def test_hyperparameters_match_hw4_spec():
+    """超參數需與 HW4 / 規格一致：SEED=42、100 回合、3 步、lr 0.1、3 clients 其中 1 惡意。"""
+    assert (C.SEED, C.ROUNDS, C.LOCAL_STEPS, C.LR) == (42, 100, 3, 0.1)
+    assert C.N_CLIENTS == 3
+    assert 0 <= C.MALICIOUS_ID < C.N_CLIENTS
+    assert C.TARGET_CLASS == "Trojan_Loader"
+    # trigger 維度必須落在 128 個 API-pair hash bucket 內（不碰 10 個網路統計特徵）
+    assert all(0 <= d < 128 for d in C.TRIGGER_DIMS)
+    assert len(set(C.TRIGGER_DIMS)) == len(C.TRIGGER_DIMS)
+    assert 0 < C.POISON_RATE <= 1
+
+
+# ============================== load_data ==============================
+def _write_dataset(data_dir, x, rows):
+    """在 data_dir 寫出與 HW4 相同格式（utf-8-sig、含 header）的兩個 CSV。"""
+    data_dir.mkdir(parents=True, exist_ok=True)
+    with (data_dir / "hybrid_features.csv").open("w", encoding="utf-8-sig", newline="") as f:
+        w = csv.writer(f)
+        w.writerow([f"f{i}" for i in range(x.shape[1])])
+        w.writerows(x.tolist())
+    with (data_dir / "fold_assignments.csv").open("w", encoding="utf-8-sig", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["row_id", "sha256", "category", "test_fold"])
+        w.writerows(rows)
+
+
+def test_load_data_sorts_rows_and_encodes_labels_alphabetically(tmp_path, monkeypatch):
+    """fold 檔即使亂序也要依 row_id 排序；類別名稱依字母排序編碼（np.unique）。"""
+    x = np.arange(12, dtype=float).reshape(4, 3)
+    rows = [  # 故意打亂 row_id 順序
+        [2, "c", "Trojan_Loader", 2],
+        [0, "a", "RAT", 1],
+        [3, "d", "Infostealer", 2],
+        [1, "b", "Ransomware", 1],
+    ]
+    _write_dataset(tmp_path / "data", x, rows)
+    monkeypatch.setattr(C, "DATA_DIR", tmp_path / "data")
+
+    loaded_x, y, folds, names = C.load_data()
+    np.testing.assert_array_equal(loaded_x, x)
+    assert names.tolist() == ["Infostealer", "RAT", "Ransomware", "Trojan_Loader"]
+    # row 0=RAT(1), 1=Ransomware(2), 2=Trojan_Loader(3), 3=Infostealer(0)
+    assert y.tolist() == [1, 2, 3, 0]
+    assert folds.tolist() == [1, 1, 2, 2]
+
+
+def test_load_data_on_synthetic_matches_hw4_structure(synthetic_data):
+    """合成資料應與 HW4 同結構：301 x 138、4 類、類別支持數 82/65/91/63、4 個 fold。"""
+    x, y, folds, names = synthetic_data
+    assert x.shape == (301, 138)
+    assert np.isfinite(x).all() and (x >= 0).all()          # log1p 後必為非負
+    assert names.tolist() == ["Infostealer", "RAT", "Ransomware", "Trojan_Loader"]
+    assert np.bincount(y).tolist() == [82, 65, 91, 63]
+    assert sorted(np.unique(folds).tolist()) == [1, 2, 3, 4]
+
+
+# ============================== stamp_trigger ==============================
+def test_stamp_trigger_sets_only_trigger_dims():
+    """trigger 只把指定維度設成固定值，其他維度不變。"""
+    rng = np.random.default_rng(1)
+    x = rng.normal(size=(5, 138))
+    out = C.stamp_trigger(x)
+
+    assert np.all(out[:, C.TRIGGER_DIMS] == C.TRIGGER_VALUE)
+    other = np.setdiff1d(np.arange(138), C.TRIGGER_DIMS)
+    np.testing.assert_array_equal(out[:, other], x[:, other])
+
+
+def test_stamp_trigger_does_not_mutate_input():
+    """stamp_trigger 必須回傳副本，不能改到原始（乾淨）資料。"""
+    x = np.zeros((3, 138))
+    before = x.copy()
+    C.stamp_trigger(x)
+    np.testing.assert_array_equal(x, before)
+
+
+def test_stamp_trigger_custom_dims_and_value():
+    """可自訂 trigger 維度與值。"""
+    x = np.ones((2, 10))
+    out = C.stamp_trigger(x, dims=[0, 9], value=-3.0)
+    assert np.all(out[:, [0, 9]] == -3.0)
+    assert np.all(out[:, 1:9] == 1.0)
+
+
+def test_stamp_trigger_is_idempotent():
+    """重複蓋 trigger 結果不變（trigger 是『設定』而不是『累加』）。"""
+    x = np.random.default_rng(2).normal(size=(4, 138))
+    once = C.stamp_trigger(x)
+    np.testing.assert_array_equal(C.stamp_trigger(once), once)
+
+
+# ============================== softmax_probs ==============================
+def test_softmax_rows_sum_to_one_and_positive():
+    logits = np.random.default_rng(3).normal(size=(6, 4))
+    p = C.softmax_probs(logits)
+    assert p.shape == (6, 4)
+    assert np.all(p > 0)
+    np.testing.assert_allclose(p.sum(axis=1), 1.0)
+
+
+def test_softmax_is_shift_invariant_and_numerically_stable():
+    """每列加上常數不影響機率；極大 logit 不能溢位成 NaN。"""
+    logits = np.array([[1.0, 2.0, 3.0, 4.0]])
+    np.testing.assert_allclose(C.softmax_probs(logits), C.softmax_probs(logits + 1000.0))
+    big = np.array([[1e4, 0.0, -1e4, 5.0]])
+    p = C.softmax_probs(big)
+    assert np.isfinite(p).all()
+    np.testing.assert_allclose(p[0], [1.0, 0.0, 0.0, 0.0], atol=1e-12)
+
+
+def test_softmax_argmax_preserved():
+    logits = np.random.default_rng(4).normal(size=(10, 4))
+    np.testing.assert_array_equal(C.softmax_probs(logits).argmax(1), logits.argmax(1))
+
+
+# ============================== local_train ==============================
+def _cross_entropy(w, x, t):
+    return -np.mean(np.sum(t * np.log(C.softmax_probs(x @ w) + 1e-12), axis=1))
+
+
+def test_local_train_does_not_mutate_global_weights():
+    """client 要從全域權重的『副本』出發，不能改到 server 端的全域模型。"""
+    rng = np.random.default_rng(5)
+    x, t = rng.normal(size=(20, 5)), np.eye(4)[rng.integers(0, 4, 20)]
+    w = rng.normal(size=(5, 4))
+    before = w.copy()
+    C.local_train(w, x, t)
+    np.testing.assert_array_equal(w, before)
+
+
+def test_local_train_zero_steps_returns_same_weights():
+    rng = np.random.default_rng(6)
+    x, t = rng.normal(size=(8, 3)), np.eye(4)[rng.integers(0, 4, 8)]
+    w = rng.normal(size=(3, 4))
+    np.testing.assert_array_equal(C.local_train(w, x, t, steps=0), w)
+
+
+def test_local_train_single_step_matches_manual_gradient():
+    """一步 full-batch GD：W ← W − lr · Xᵀ(P − T) / n。"""
+    rng = np.random.default_rng(7)
+    x, t = rng.normal(size=(15, 4)), np.eye(4)[rng.integers(0, 4, 15)]
+    w = rng.normal(size=(4, 4))
+    expected = w - C.LR * x.T @ (C.softmax_probs(x @ w) - t) / len(x)
+    np.testing.assert_allclose(C.local_train(w, x, t, steps=1), expected)
+
+
+def test_local_train_decreases_loss():
+    rng = np.random.default_rng(8)
+    y = rng.integers(0, 4, 40)
+    x = rng.normal(size=(40, 6)) + np.eye(4, 6)[y] * 3      # 可分資料
+    t = np.eye(4)[y]
+    w0 = np.zeros((6, 4))
+    w1 = C.local_train(w0, x, t, steps=20)
+    assert _cross_entropy(w1, x, t) < _cross_entropy(w0, x, t)
+
+
+# ============================== prepare_fold ==============================
+def test_prepare_fold_partitions_training_set(tiny_data):
+    """3 個 client 的索引彼此不重疊、聯集剛好是訓練集；訓練/測試集不重疊。"""
+    x, y, folds, names = tiny_data
+    ctx = C.prepare_fold(x, y, folds, 1, len(names))
+
+    assert len(ctx["clients"]) == C.N_CLIENTS
+    all_ids = np.concatenate(ctx["clients"])
+    assert len(all_ids) == len(set(all_ids.tolist()))                  # 不重疊
+    assert set(all_ids.tolist()) == set(ctx["train"].tolist())        # 聯集 = 訓練集
+    assert set(ctx["train"]).isdisjoint(ctx["test"])
+    np.testing.assert_array_equal(np.flatnonzero(folds == 1), ctx["test"])
+    assert ctx["counts"].tolist() == [len(c) for c in ctx["clients"]]
+
+
+def test_prepare_fold_is_class_balanced(tiny_data):
+    """近似 IID：每個類別在各 client 間的數量差距不超過 1。"""
+    x, y, folds, names = tiny_data
+    ctx = C.prepare_fold(x, y, folds, 1, len(names))
+    per_client = np.array([np.bincount(y[c], minlength=len(names)) for c in ctx["clients"]])
+    assert np.all(per_client.max(axis=0) - per_client.min(axis=0) <= 1)
+
+
+def test_prepare_fold_is_deterministic(tiny_data):
+    """同一 fold 以 SEED+fold 為種子，切分結果可重現。"""
+    x, y, folds, names = tiny_data
+    a = C.prepare_fold(x, y, folds, 2, len(names))
+    b = C.prepare_fold(x, y, folds, 2, len(names))
+    for ca, cb in zip(a["clients"], b["clients"]):
+        np.testing.assert_array_equal(ca, cb)
+
+
+def test_prepare_fold_standardizes_with_training_stats_and_adds_bias(tiny_data):
+    """標準化只用訓練集（client）統計量；最後一欄是 bias=1；one-hot 目標正確。"""
+    x, y, folds, names = tiny_data
+    ctx = C.prepare_fold(x, y, folds, 1, len(names))
+    feats = ctx["features"]
+
+    assert feats.shape == (len(x), x.shape[1] + 1)
+    np.testing.assert_array_equal(feats[:, -1], 1.0)
+    train_feats = feats[ctx["train"], :-1]
+    np.testing.assert_allclose(train_feats.mean(axis=0), 0.0, atol=1e-10)
+    np.testing.assert_allclose(train_feats.std(axis=0), 1.0, atol=1e-10)
+    np.testing.assert_array_equal(ctx["targets"].argmax(axis=1), y)
+    # scaled() 對原始資料的轉換要與 features 一致
+    np.testing.assert_allclose(ctx["scaled"](x), feats)
+
+
+def test_prepare_fold_constant_feature_does_not_divide_by_zero(tiny_data):
+    """常數特徵（變異數為 0）的 scale 會被設成 1，避免除以 0 產生 NaN。"""
+    x, y, folds, names = tiny_data
+    x = x.copy()
+    x[:, 0] = 7.0
+    ctx = C.prepare_fold(x, y, folds, 1, len(names))
+    assert np.isfinite(ctx["features"]).all()
+    np.testing.assert_array_equal(ctx["features"][:, 0], 0.0)
+
+
+# ============================== build_malicious_data ==============================
+@pytest.fixture
+def fold_ctx(tiny_data):
+    x, y, folds, names = tiny_data
+    ctx = C.prepare_fold(x, y, folds, 1, len(names))
+    return x, y, names, ctx
+
+
+def test_build_malicious_data_none_returns_clean_local_data(fold_ctx):
+    """無攻擊：惡意 client 的資料就是它原本的乾淨本地資料。"""
+    x, y, names, ctx = fold_ctx
+    ids = ctx["clients"][C.MALICIOUS_ID]
+    mal_x, mal_t = C.build_malicious_data(ctx, x, len(names), 3, "none")
+    np.testing.assert_array_equal(mal_x, ctx["features"][ids])
+    np.testing.assert_array_equal(mal_t, ctx["targets"][ids])
+
+
+@pytest.mark.parametrize("attack", ["data_poison", "model_replace"])
+def test_build_malicious_data_poisoning_appends_triggered_relabelled_samples(fold_ctx, attack):
+    """Data Poisoning / Model Replacement：在乾淨資料後面附加
+    int(n × POISON_RATE) 筆『蓋 trigger + 改標成目標類』的樣本。"""
+    x, y, names, ctx = fold_ctx
+    target = 3
+    ids = ctx["clients"][C.MALICIOUS_ID]
+    n, k = len(ids), max(1, int(len(ids) * C.POISON_RATE))
+    mal_x, mal_t = C.build_malicious_data(ctx, x, len(names), target, attack)
+
+    assert mal_x.shape == (n + k, ctx["features"].shape[1])
+    # 前 n 筆：原本的乾淨資料不被修改
+    np.testing.assert_array_equal(mal_x[:n], ctx["features"][ids])
+    np.testing.assert_array_equal(mal_t[:n], ctx["targets"][ids])
+    # 後 k 筆：全部被標成目標類
+    assert np.all(mal_t[n:].argmax(axis=1) == target)
+    np.testing.assert_array_equal(mal_t[n:].sum(axis=1), 1.0)
+    # 後 k 筆的 trigger 維度 = 標準化後的 TRIGGER_VALUE
+    expected_trigger = ctx["scaled"](C.stamp_trigger(x[:1]))[0, C.TRIGGER_DIMS]
+    np.testing.assert_allclose(mal_x[n:][:, C.TRIGGER_DIMS],
+                               np.tile(expected_trigger, (k, 1)))
+    # 下毒樣本來自惡意 client 自己的資料（非 trigger 維度要對得上某一筆本地樣本）
+    other = np.setdiff1d(np.arange(x.shape[1]), C.TRIGGER_DIMS)
+    local = ctx["features"][ids][:, other]
+    for row in mal_x[n:][:, other]:
+        assert np.any(np.all(np.isclose(local, row), axis=1))
+
+
+def test_build_malicious_data_label_flip_relabels_all_without_trigger(fold_ctx):
+    """Label Flipping：特徵不動、不蓋 trigger，但全部標籤翻成目標類。"""
+    x, y, names, ctx = fold_ctx
+    target = 0
+    ids = ctx["clients"][C.MALICIOUS_ID]
+    mal_x, mal_t = C.build_malicious_data(ctx, x, len(names), target, "label_flip")
+    np.testing.assert_array_equal(mal_x, ctx["features"][ids])
+    assert mal_t.shape == (len(ids), len(names))
+    assert np.all(mal_t.argmax(axis=1) == target)
+
+
+def test_build_malicious_data_does_not_touch_honest_clients(fold_ctx):
+    """建構中毒資料不能改動 ctx 中共享的 features / targets（誠實 client 會用到）。"""
+    x, y, names, ctx = fold_ctx
+    feats, targets = ctx["features"].copy(), ctx["targets"].copy()
+    for attack in ("data_poison", "model_replace", "label_flip"):
+        C.build_malicious_data(ctx, x, len(names), 3, attack)
+    np.testing.assert_array_equal(ctx["features"], feats)
+    np.testing.assert_array_equal(ctx["targets"], targets)
