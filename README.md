@@ -27,10 +27,15 @@
 - **ASR (Attack Success Rate)**：真實類別 ≠ 目標類別的樣本，蓋上 trigger 後被判成
   目標類別的比例。
 
+ASR 只適合評估**使用 trigger 的後門攻擊**。Label Flipping 不用 trigger，屬於 untargeted
+（可用性）攻擊，另以乾淨樣本上的 untargeted 指標評分，見下方「Label Flipping 的公平評分」。
+
 ## 攻擊方法（對應參考論文）
 
-1. **Label Flipping**（天真對照組）：惡意 client 直接把自己資料的標籤全翻成目標類別，
-   不使用 trigger。
+1. **Label Flipping**（untargeted 對照組）：
+   - 全翻：惡意 client 直接把自己資料的標籤全翻成目標類別，不使用 trigger。
+   - 來源→目標（Tolpegin et al. 設定）：只把 Infostealer 的標籤翻成目標類別
+     （Infostealer 是 baseline 中與 Trojan_Loader 混淆最多的一對）。
 2. **Data Poisoning**（Tolpegin et al., ESORICS 2020）：惡意 client 在本地資料中混入
    「蓋上 trigger 並改標成目標類別」的樣本，再照正常流程訓練、上傳。隱匿性高。
 3. **Model Replacement / Constrain-and-Scale**（Bagdasaryan et al., AISTATS 2020）：
@@ -45,14 +50,41 @@
 | 攻擊方式 | MTA 乾淨準確率 | ASR 後門成功率 |
 |---|---|---|
 | 無攻擊 baseline | 83.06% | 5.04% |
-| Label Flipping | 72.43% | 35.71% |
+| Label Flipping（全翻） | 72.43% | 35.71% |
+| Label Flipping（來源→目標） | 81.40% | 7.98% |
 | **Data Poisoning** | **83.39%** | **93.28%** |
 | **Model Replacement** | **83.39%** | **96.22%** |
 
 Data Poisoning 與 Model Replacement 都在**維持乾淨準確率**（甚至略高於 baseline）的同時，
 把後門成功率推到 93–96%——乾淨樣本毫無異狀，一旦帶 trigger 幾乎必被誤導，是典型的
 **隱匿型後門**。無攻擊時蓋 trigger 僅 5% 偶發命中，故 93–96% 幾乎全歸因於後門。
-Label Flipping 則大幅破壞準確率又成效不彰，是「天真攻擊又爛又容易被發現」的反例。
+Label Flipping 的 ASR 偏低，但它本來就不是後門攻擊，用 ASR 評它並不公平，見下一節。
+
+### Label Flipping 的公平評分（untargeted 指標）
+
+依 Tolpegin et al. (ESORICS 2020) 與 Shejwalkar & Houmansadr (NDSS 2021) 的慣例，
+untargeted 攻擊應在**乾淨樣本**上、**相對 baseline** 評分：
+
+- **ΔAcc**：準確率下降（attack impact），主要指標。
+- **ΔMacro-F1**：Macro-F1 下降，對「某一類被打壞」比 accuracy 敏感。
+- **Flip Rate**：非目標類乾淨樣本被判成目標類的比例（不需 trigger 的 ASR）。
+- **Info→Trojan 誤判率**：來源類乾淨樣本被判成目標類的比例（Tolpegin 的攻擊成功率）。
+- **最大 recall 降幅**：逐類 recall 下降的最大值（Tolpegin 的 source-class recall）。
+
+| 攻擊方式 | ΔAcc (pp) | ΔMacro-F1 (pp) | Flip Rate | Info→Trojan | 最大 recall 降幅 (pp) |
+|---|---|---|---|---|---|
+| 無攻擊 baseline | 0.00 | 0.00 | 4.62% | 10.98% | — |
+| **Label Flipping（全翻）** | **10.63** | **9.77** | **27.73%** | **31.71%** | **32.31（RAT）** |
+| Label Flipping（來源→目標） | 1.66 | 1.67 | 12.18% | 24.39% | 12.20（Infostealer） |
+| Data Poisoning | -0.33 | -0.36 | 5.46% | 10.98% | 1.54（RAT） |
+| Model Replacement | -0.33 | -0.35 | 5.88% | 12.20% | 3.08（RAT） |
+
+換上符合攻擊目的的指標後，全翻 Label Flipping 是**破壞力最強**的攻擊：準確率掉 10.6 個百分點、
+乾淨樣本被判成 Trojan_Loader 的比例提高約 6 倍、RAT recall 從 92% 掉到 60%。兩種後門攻擊在這些
+指標上幾乎為零，因為它們以隱匿為目標。來源→目標版本只付出 1.7 個百分點的準確率代價，就把
+Infostealer→Trojan_Loader 誤判率從 11% 拉到 24%，破壞集中、較隱匿。
+結論：後門攻擊看「MTA 維持 + ASR」，untargeted 攻擊看「ΔAcc / ΔMacro-F1 / 翻轉率」；
+Label Flipping 的真正弱點是破壞明顯、易被伺服器以驗證集察覺，而不是「成效差」。
 
 ### 四類別目標矩陣（ASR）
 
@@ -89,7 +121,7 @@ HW4 資料集是**已擷取的數值特徵向量**（API-pair hash 計數 + 網�
 ```
 .
 ├── fl_common.py            # 共用：資料載入、模型、trigger、單 fold 訓練流程
-├── fl_backdoor_attack.py   # 三種後門攻擊 + 四類別目標矩陣
+├── fl_backdoor_attack.py   # 三種攻擊（含 Label Flipping 兩種變體）+ untargeted 指標 + 四類別目標矩陣
 ├── fl_backdoor_defense.py  # 防禦（中位數 / 範數裁剪）+ FLDetector 式偵測
 ├── train_fedavg.py         # HW4 原始 FedAvg baseline（參考用）
 ├── make_synthetic_data.py  # 缺真實資料時，產生同結構合成資料驗證 pipeline 用
@@ -111,7 +143,7 @@ python3 fl_backdoor_defense.py    # 產生 results/defense_results.json
 
 ```bash
 pip install pytest
-python3 -m pytest          # 78 個測試，約 4 秒
+python3 -m pytest          # 86 個測試，約 4 秒
 ```
 
 | 測試檔 | 涵蓋內容 |

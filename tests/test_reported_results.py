@@ -48,13 +48,30 @@ def test_hw4_baseline_accuracy_is_250_of_301(real):
     assert round(r["mta"] * 301) == 250
 
 
-@pytest.mark.parametrize("attack", ["none", "label_flip", "data_poison", "model_replace"])
+@pytest.mark.parametrize("attack", ["none", "label_flip", "label_flip_pair",
+                                    "data_poison", "model_replace"])
 def test_attack_results_reproducible(real, attack_json, attack):
     x, y, folds, names, target = real
     r = A.run_experiment(x, y, folds, names, attack, target)
     expected = attack_json["main"][attack]
     assert r["mta"] == pytest.approx(expected["mta"])
     assert r["asr"] == pytest.approx(expected["asr"])
+    assert r["clean"]["macro_f1"] == pytest.approx(expected["clean"]["macro_f1"])
+    assert r["clean"]["flip_rate"] == pytest.approx(expected["clean"]["flip_rate"])
+    assert r["clean"]["confusion"] == expected["clean"]["confusion"]
+
+
+def test_label_flip_wins_on_untargeted_metrics(attack_json):
+    """報告結論：在 untargeted 指標上，全翻 Label Flipping 的破壞遠大於兩種後門攻擊，
+    而 Tolpegin 式（來源→目標）Label Flipping 以極小準確率代價放大來源類誤判。"""
+    m = attack_json["main"]
+    lf, pair = m["label_flip"]["degradation"], m["label_flip_pair"]
+    for a in ("data_poison", "model_replace"):
+        assert lf["acc_drop"] > m[a]["degradation"]["acc_drop"] + 0.05
+        assert lf["macro_f1_drop"] > m[a]["degradation"]["macro_f1_drop"] + 0.05
+        assert m["label_flip"]["clean"]["flip_rate"] > m[a]["clean"]["flip_rate"] + 0.1
+    assert pair["degradation"]["acc_drop"] < 0.03
+    assert pair["source_to_target_rate"] > 2 * m["none"]["source_to_target_rate"]
 
 
 @pytest.mark.parametrize("attack", ["data_poison", "model_replace"])
