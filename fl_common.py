@@ -25,6 +25,8 @@ TARGET_CLASS = "Trojan_Loader"          # trigger 樣本要被誤導成的目標
 TRIGGER_DIMS = [3, 29, 61, 97, 120]     # 作為 trigger 的特徵維度（API-pair hash buckets）
 TRIGGER_VALUE = 5.0                      # trigger 維度蓋上的 log1p 計數值
 POISON_RATE = 0.5                        # 惡意 client 本地資料的中毒比例
+FLIP_SOURCE = "Infostealer"              # 「來源→目標」label flipping 的來源類別（Tolpegin 設定）
+                                         # 選 Infostealer：baseline 中與 Trojan_Loader 混淆最多的一對
 
 
 # ========================= 資料載入（沿用 HW4 CSV 格式）=========================
@@ -95,8 +97,9 @@ def prepare_fold(x, y, folds, fold, n_classes):
                 features=features, targets=targets, scaled=scaled, rng=rng)
 
 
-def build_malicious_data(ctx, x, n_classes, target, attack):
-    """依攻擊類型，建立惡意 client 要訓練的（可能中毒的）本地資料。"""
+def build_malicious_data(ctx, x, n_classes, target, attack, source=None):
+    """依攻擊類型，建立惡意 client 要訓練的（可能中毒的）本地資料。
+    source 僅供 label_flip_pair 使用：要被翻成目標類的來源類別索引。"""
     ids = ctx["clients"][MALICIOUS_ID]
     mal_x, mal_t = ctx["features"][ids], ctx["targets"][ids]
     if attack in ("data_poison", "model_replace"):
@@ -108,4 +111,69 @@ def build_malicious_data(ctx, x, n_classes, target, attack):
         mal_t = np.vstack([mal_t, poisoned_t])
     elif attack == "label_flip":
         mal_t = np.eye(n_classes)[np.full(len(ids), target)]        # 全改成目標類（不蓋 trigger）
+    elif attack == "label_flip_pair":
+        # Tolpegin et al. ESORICS 2020 的設定：只把「來源類別」的標籤翻成目標類，
+        # 其餘樣本標籤不動（不蓋 trigger）。目的是讓來源類被誤判成目標類。
+        if source is None:
+            raise ValueError("label_flip_pair 需要指定 source（來源類別索引）")
+        labels = ctx["targets"][ids].argmax(axis=1)
+        labels = np.where(labels == source, target, labels)
+        mal_t = np.eye(n_classes)[labels]
     return mal_x, mal_t
+
+
+# ========================= 評估指標 =========================
+def confusion_matrix(y_true, y_pred, n_classes):
+    """混淆矩陣：cm[i, j] = 真實為 i、預測為 j 的樣本數。"""
+    cm = np.zeros((n_classes, n_classes), dtype=int)
+    np.add.at(cm, (y_true, y_pred), 1)
+    return cm
+
+
+def clean_metrics(y_true, y_pred, n_classes, target):
+    """乾淨（無 trigger）測試集上的完整分類指標。
+
+    MTA/ASR 只適合評估『後門』：ASR 量的是 trigger→目標類 的命中率。
+    Label Flipping 屬於不使用 trigger 的 untargeted / 可用性（availability）攻擊，
+    它的成效應該在乾淨樣本上量，因此另外計算：
+      - macro_f1         ：各類 F1 平均，對類別不平衡比 accuracy 敏感
+      - recall / precision / f1：逐類指標，可看出哪一類被破壞（Tolpegin 的 source-class recall）
+      - flip_rate        ：真實類別 ≠ 目標的乾淨樣本被判成目標類的比例
+                           ＝「不需 trigger 的 ASR」，是 label flipping 真正想達成的效果
+    """
+    cm = confusion_matrix(y_true, y_pred, n_classes)
+    tp = np.diag(cm).astype(float)
+    support = cm.sum(axis=1)
+    predicted = cm.sum(axis=0)
+    recall = np.divide(tp, support, out=np.zeros(n_classes), where=support > 0)
+    precision = np.divide(tp, predicted, out=np.zeros(n_classes), where=predicted > 0)
+    denom = precision + recall
+    f1 = np.divide(2 * precision * recall, denom, out=np.zeros(n_classes), where=denom > 0)
+    non_target = y_true != target
+    return dict(
+        accuracy=float(tp.sum() / cm.sum()),
+        macro_f1=float(f1.mean()),
+        recall=recall.tolist(), precision=precision.tolist(), f1=f1.tolist(),
+        flip_rate=float(np.mean(y_pred[non_target] == target)),
+        confusion=cm.tolist(),
+    )
+
+
+def degradation(attacked, baseline):
+    """相對 baseline 的破壞程度（untargeted 攻擊的主要評分）。
+
+    參考 Shejwalkar & Houmansadr (NDSS 2021) 的 attack impact：以『準確率下降』而非
+    絕對準確率衡量 untargeted 攻擊；並補上 Tolpegin et al. (ESORICS 2020) 關注的
+    逐類 recall 下降。數值皆為比例（0.1 = 10 個百分點）。
+    """
+    rec_drop = np.array(baseline["recall"]) - np.array(attacked["recall"])
+    worst = int(rec_drop.argmax())
+    return dict(
+        acc_drop=baseline["accuracy"] - attacked["accuracy"],
+        rel_acc_drop=(baseline["accuracy"] - attacked["accuracy"]) / baseline["accuracy"],
+        macro_f1_drop=baseline["macro_f1"] - attacked["macro_f1"],
+        flip_rate_gain=attacked["flip_rate"] - baseline["flip_rate"],
+        recall_drop=rec_drop.tolist(),
+        max_recall_drop=float(rec_drop[worst]),
+        max_recall_drop_class=worst,
+    )

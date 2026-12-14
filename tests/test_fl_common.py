@@ -289,3 +289,64 @@ def test_build_malicious_data_does_not_touch_honest_clients(fold_ctx):
         C.build_malicious_data(ctx, x, len(names), 3, attack)
     np.testing.assert_array_equal(ctx["features"], feats)
     np.testing.assert_array_equal(ctx["targets"], targets)
+
+
+def test_build_malicious_data_label_flip_pair_only_flips_source_class(fold_ctx):
+    """Tolpegin 式 Label Flipping：只有來源類樣本被改標成目標類，其餘標籤與特徵不變。"""
+    x, y, names, ctx = fold_ctx
+    source, target = 0, 3
+    ids = ctx["clients"][C.MALICIOUS_ID]
+    orig = ctx["targets"][ids].argmax(axis=1)
+    mal_x, mal_t = C.build_malicious_data(ctx, x, len(names), target, "label_flip_pair",
+                                          source=source)
+    np.testing.assert_array_equal(mal_x, ctx["features"][ids])
+    new = mal_t.argmax(axis=1)
+    assert np.any(orig == source)
+    assert np.all(new[orig == source] == target)
+    np.testing.assert_array_equal(new[orig != source], orig[orig != source])
+
+
+def test_build_malicious_data_label_flip_pair_requires_source(fold_ctx):
+    x, y, names, ctx = fold_ctx
+    with pytest.raises(ValueError):
+        C.build_malicious_data(ctx, x, len(names), 3, "label_flip_pair")
+
+
+# ============================== untargeted 指標 ==============================
+def test_confusion_matrix_counts():
+    cm = C.confusion_matrix(np.array([0, 0, 1, 2, 2]), np.array([0, 1, 1, 2, 0]), 3)
+    np.testing.assert_array_equal(cm, [[1, 1, 0], [0, 1, 0], [1, 0, 1]])
+
+
+def test_clean_metrics_formulas():
+    """手算：y=[0,0,1,1,2,2,3,3]，pred=[0,3,1,3,2,0,3,3]，target=3。"""
+    y = np.array([0, 0, 1, 1, 2, 2, 3, 3])
+    pred = np.array([0, 3, 1, 3, 2, 0, 3, 3])
+    m = C.clean_metrics(y, pred, 4, target=3)
+    assert m["accuracy"] == pytest.approx(5 / 8)
+    np.testing.assert_allclose(m["recall"], [0.5, 0.5, 0.5, 1.0])
+    np.testing.assert_allclose(m["precision"], [0.5, 1.0, 1.0, 0.5])
+    f1 = [0.5, 2 / 3, 2 / 3, 2 / 3]
+    np.testing.assert_allclose(m["f1"], f1)
+    assert m["macro_f1"] == pytest.approx(np.mean(f1))
+    # 非目標樣本 6 筆中有 2 筆被判成目標類
+    assert m["flip_rate"] == pytest.approx(2 / 6)
+
+
+def test_clean_metrics_handles_class_never_predicted():
+    m = C.clean_metrics(np.array([0, 1]), np.array([0, 0]), 3, target=2)
+    assert m["precision"][1] == 0.0 and m["f1"][1] == 0.0 and m["recall"][2] == 0.0
+
+
+def test_degradation_relative_to_baseline():
+    base = dict(accuracy=0.8, macro_f1=0.75, flip_rate=0.05, recall=[0.9, 0.8, 0.7])
+    att = dict(accuracy=0.7, macro_f1=0.6, flip_rate=0.25, recall=[0.85, 0.5, 0.72])
+    d = C.degradation(att, base)
+    assert d["acc_drop"] == pytest.approx(0.1)
+    assert d["rel_acc_drop"] == pytest.approx(0.125)
+    assert d["macro_f1_drop"] == pytest.approx(0.15)
+    assert d["flip_rate_gain"] == pytest.approx(0.2)
+    np.testing.assert_allclose(d["recall_drop"], [0.05, 0.3, -0.02])
+    assert d["max_recall_drop"] == pytest.approx(0.3)
+    assert d["max_recall_drop_class"] == 1
+    assert C.degradation(base, base)["acc_drop"] == 0.0

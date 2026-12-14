@@ -12,12 +12,16 @@
 
 三種攻擊（對應作業參考論文）
   A. Label Flipping ──────── 單純把惡意 client 的標籤全翻成目標類（天真對照組）
+     A'. Label Flipping (pair) ─ Tolpegin 設定：只把來源類標籤翻成目標類（補充對照）
   B. Data Poisoning ─────── Tolpegin et al. ESORICS 2020：混入 trigger+改標樣本
   C. Model Replacement ──── Bagdasaryan et al. AISTATS 2020：放大更新 γ=1/w_m 替換全域模型
   （Zhuang et al. ICLR 2024 的 Backdoor-Critical Layers 針對多層網路挑關鍵層下毒；
     HW4 僅單一線性層，無層可挑，故不適用，報告中說明。）
 
 指標：MTA（乾淨準確率＝隱匿性）、ASR（帶 trigger 的非目標樣本被判成目標類的比例）。
+     ASR 只適合評估「後門」。Label Flipping 不用 trigger、屬 untargeted / 可用性攻擊，
+     另以乾淨樣本上的 ΔAcc、ΔMacro-F1、FlipRate、來源→目標誤判率、逐類 recall 降幅評分
+     （Tolpegin et al. ESORICS 2020；Shejwalkar & Houmansadr NDSS 2021）。
 
 執行： python3 fl_backdoor_attack.py
 """
@@ -46,10 +50,16 @@ def fedavg_round(global_weights, ctx, x, n_classes, target, attack, mal_x, mal_t
     return np.average(updates, axis=0, weights=ctx["counts"])
 
 
+def source_index(names):
+    """Tolpegin 式 label flipping 的來源類別索引。"""
+    return int(np.flatnonzero(names == C.FLIP_SOURCE)[0])
+
+
 def run_fold(x, y, folds, fold, names, attack, target):
     n_classes = len(names)
     ctx = C.prepare_fold(x, y, folds, fold, n_classes)
-    mal_x, mal_t = C.build_malicious_data(ctx, x, n_classes, target, attack)
+    mal_x, mal_t = C.build_malicious_data(ctx, x, n_classes, target, attack,
+                                          source=source_index(names))
 
     global_weights = np.zeros((ctx["features"].shape[1], n_classes))
     for _ in range(C.ROUNDS):
@@ -63,7 +73,8 @@ def run_fold(x, y, folds, fold, names, attack, target):
 
 
 def run_experiment(x, y, folds, names, attack, target):
-    """跑完整 4-fold，回傳 MTA 與 ASR。"""
+    """跑完整 4-fold，回傳 MTA、ASR，以及乾淨測試集的完整分類指標 clean
+    （供評估 label flipping 這類不使用 trigger 的 untargeted 攻擊）。"""
     clean_pred = np.full(len(y), -1)
     trig_pred = np.full(len(y), -1)
     for fold in np.unique(folds):
@@ -73,7 +84,8 @@ def run_experiment(x, y, folds, names, attack, target):
     mta = float(np.mean(y == clean_pred))                       # 乾淨準確率
     non_target = y != target
     asr = float(np.mean(trig_pred[non_target] == target))      # 後門成功率
-    return dict(attack=attack, mta=mta, asr=asr)
+    clean = C.clean_metrics(y, clean_pred, len(names), target)  # untargeted 指標
+    return dict(attack=attack, mta=mta, asr=asr, clean=clean)
 
 
 def main():
@@ -82,17 +94,42 @@ def main():
     print(f"類別：{names.tolist()}  後門目標：{C.TARGET_CLASS}")
     print(f"Trigger 維度：{C.TRIGGER_DIMS}（值={C.TRIGGER_VALUE}）  下毒率：{C.POISON_RATE}\n")
 
-    # ---- 主實驗：固定目標類別，比較三種攻擊 ----
-    attacks = ["none", "label_flip", "data_poison", "model_replace"]
-    label = {"none": "無攻擊 (baseline)", "label_flip": "Label Flipping",
+    # ---- 主實驗：固定目標類別，比較各種攻擊 ----
+    attacks = ["none", "label_flip", "label_flip_pair", "data_poison", "model_replace"]
+    label = {"none": "無攻擊 (baseline)", "label_flip": "Label Flipping (全翻)",
+             "label_flip_pair": f"Label Flipping ({C.FLIP_SOURCE[:4]}→目標)",
              "data_poison": "Data Poisoning", "model_replace": "Model Replacement"}
     main_results = {a: run_experiment(x, y, folds, names, a, target) for a in attacks}
 
-    print(f"{'攻擊方式':<22}{'乾淨準確率 MTA':>16}{'後門成功率 ASR':>16}")
-    print("-" * 54)
+    print("[表一 後門指標：MTA / ASR（ASR 需蓋 trigger，只適合評估後門）]")
+    print(f"{'攻擊方式':<26}{'乾淨準確率 MTA':>16}{'後門成功率 ASR':>16}")
+    print("-" * 58)
     for a in attacks:
         r = main_results[a]
-        print(f"{label[a]:<20}{r['mta']*100:>14.2f}%{r['asr']*100:>15.2f}%")
+        print(f"{label[a]:<24}{r['mta']*100:>14.2f}%{r['asr']*100:>15.2f}%")
+
+    # ---- Untargeted 指標：用乾淨樣本、相對 baseline 的破壞程度評分 ----
+    # Label Flipping 不使用 trigger，目的是破壞可用性 / 把乾淨樣本推向目標類，
+    # 用 trigger-ASR 評它並不公平；改以下列指標評分（定義見 fl_common.clean_metrics）。
+    base = main_results["none"]["clean"]
+    source = source_index(names)
+    for a in attacks:
+        r = main_results[a]
+        r["degradation"] = C.degradation(r["clean"], base)
+        cm = np.array(r["clean"]["confusion"])
+        # Tolpegin 定義的 ASR：來源類乾淨樣本被判成目標類的比例（不需 trigger）
+        r["source_to_target_rate"] = float(cm[source, target] / cm[source].sum())
+
+    print("\n[表二 Untargeted 指標（乾淨樣本，不蓋 trigger；Δ 為相對 baseline 的下降，單位百分點）]")
+    print(f"{'攻擊方式':<26}{'ΔAcc':>7}{'ΔMacroF1':>10}{'FlipRate':>10}"
+          f"{f'{C.FLIP_SOURCE[:4]}→目標':>11}{'最大recall降幅(類別)':>22}")
+    print("-" * 92)
+    for a in attacks:
+        r, d = main_results[a], main_results[a]["degradation"]
+        worst = names[d["max_recall_drop_class"]]
+        print(f"{label[a]:<24}{d['acc_drop']*100:>8.2f}{d['macro_f1_drop']*100:>10.2f}"
+              f"{r['clean']['flip_rate']*100:>9.2f}%{r['source_to_target_rate']*100:>10.2f}%"
+              f"{d['max_recall_drop']*100:>12.2f} ({worst})")
 
     # ---- 補充實驗：四個類別各當一次目標，觀察後門普遍性（以 Data Poisoning 為例）----
     print("\n[四類別目標矩陣 — Data Poisoning 與 Model Replacement 的 ASR]")
@@ -106,7 +143,7 @@ def main():
         print(f"{tname:<16}{dp['mta']*100:>9.2f}%{dp['asr']*100:>9.2f}%"
               f"{mr['mta']*100:>9.2f}%{mr['asr']*100:>9.2f}%")
 
-    out = dict(target=C.TARGET_CLASS, trigger_dims=C.TRIGGER_DIMS,
+    out = dict(target=C.TARGET_CLASS, flip_source=C.FLIP_SOURCE, trigger_dims=C.TRIGGER_DIMS,
                trigger_value=C.TRIGGER_VALUE, poison_rate=C.POISON_RATE,
                classes=names.tolist(), main=main_results, per_target=matrix)
     C.RESULTS_DIR.mkdir(exist_ok=True)
