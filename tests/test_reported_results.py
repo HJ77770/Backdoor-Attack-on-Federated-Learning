@@ -1,9 +1,9 @@
 """
-回歸測試（regression test）：在 repo 內的真實 HW4 資料上重跑實驗，確認數值與
-results/*.json（以及 README / 報告中的數字）一致，保證結果可重現。
+Regression tests: rerun the experiments on the real HW4 data in the repo and check that the
+numbers match results/*.json (and the numbers in the README / report), so results are reproducible.
 
-若 data/ 不存在或不是 301 x 138 的 HW4 資料，整個檔案會自動 skip，
-其他單元測試（使用合成資料）仍可獨立執行。
+If data/ is missing or is not the 301 x 138 HW4 data, this whole file is skipped automatically;
+the other unit tests (which use synthetic data) still run on their own.
 """
 import json
 
@@ -17,10 +17,10 @@ import fl_common as C
 
 def _load_real():
     if not (C.DATA_DIR / "hybrid_features.csv").exists():
-        pytest.skip("找不到真實 HW4 資料 data/hybrid_features.csv")
+        pytest.skip("Real HW4 data data/hybrid_features.csv not found")
     x, y, folds, names = C.load_data()
     if x.shape != (301, 138):
-        pytest.skip("data/ 不是 HW4 的 301 x 138 資料")
+        pytest.skip("data/ is not the 301 x 138 HW4 data")
     return x, y, folds, names
 
 
@@ -42,7 +42,7 @@ def defense_json():
 
 
 def test_hw4_baseline_accuracy_is_250_of_301(real):
-    """HW4 報告的 FedAvg baseline：250/301 = 83.06%。"""
+    """FedAvg baseline reported in HW4: 250/301 = 83.06%."""
     x, y, folds, names, target = real
     r = A.run_experiment(x, y, folds, names, "none", target)
     assert round(r["mta"] * 301) == 250
@@ -62,8 +62,9 @@ def test_attack_results_reproducible(real, attack_json, attack):
 
 
 def test_label_flip_wins_on_untargeted_metrics(attack_json):
-    """報告結論：在 untargeted 指標上，全翻 Label Flipping 的破壞遠大於兩種後門攻擊，
-    而 Tolpegin 式（來源→目標）Label Flipping 以極小準確率代價放大來源類誤判。"""
+    """Report conclusion: on untargeted metrics, all-label Label Flipping is far more damaging than
+    both backdoor attacks, while Tolpegin-style (source -> target) Label Flipping amplifies
+    source-class misclassification at a very small accuracy cost."""
     m = attack_json["main"]
     lf, pair = m["label_flip"]["degradation"], m["label_flip_pair"]
     for a in ("data_poison", "model_replace"):
@@ -86,7 +87,7 @@ def test_defense_results_reproducible(real, defense_json, attack, defense):
 
 
 def test_detector_flags_malicious_client_on_real_data(real, defense_json):
-    """真實資料上 FLDetector 式偵測只標記惡意 client #0（與報告一致）。"""
+    """On the real data, FLDetector-style detection flags only malicious client #0 (consistent with the report)."""
     x, y, folds, names, target = real
     r = D.run_experiment(x, y, folds, names, "model_replace", target, "none")
     flagged, _ = D.detect_malicious(r["mean_norms"])

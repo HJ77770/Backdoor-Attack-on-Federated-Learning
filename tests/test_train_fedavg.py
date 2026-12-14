@@ -1,6 +1,7 @@
 """
-train_fedavg.py（HW4 原始 FedAvg baseline）的單元測試，
-以及確認共用模組 fl_common 與原始 HW4 實作數值一致（攻擊實驗的 baseline 才可信）。
+Unit tests for train_fedavg.py (the original HW4 FedAvg baseline), and checks that the shared
+module fl_common is numerically identical to the original HW4 implementation (so the baseline
+of the attack experiments can be trusted).
 """
 import json
 import shutil
@@ -35,7 +36,7 @@ def test_evaluate_perfect_prediction():
 
 # ============================== split_clients ==============================
 def test_split_clients_matches_fl_common_partition(tiny_data):
-    """HW4 原始切分與 fl_common.prepare_fold 的切分必須完全相同。"""
+    """The original HW4 split and the split of fl_common.prepare_fold must be identical."""
     x, y, folds, names = tiny_data
     for fold in np.unique(folds):
         ctx = C.prepare_fold(x, y, folds, fold, len(names))
@@ -57,9 +58,9 @@ def test_hyperparameters_shared_with_fl_common():
     assert (T.SEED, T.ROUNDS, T.LOCAL_STEPS, T.LR) == (C.SEED, C.ROUNDS, C.LOCAL_STEPS, C.LR)
 
 
-# ============================== load_data 資料驗證 ==============================
+# ============================== load_data validation ==============================
 def test_load_data_rejects_wrong_shape(tmp_path, monkeypatch):
-    """HW4 load_data 會檢查 301 x 138；形狀不對要丟 ValueError。"""
+    """HW4 load_data checks for 301 x 138; a wrong shape must raise ValueError."""
     (tmp_path / "data").mkdir()
     (tmp_path / "data/hybrid_features.csv").write_text("a,b\n1,2\n3,4\n", encoding="utf-8-sig")
     (tmp_path / "data/fold_assignments.csv").write_text(
@@ -69,12 +70,12 @@ def test_load_data_rejects_wrong_shape(tmp_path, monkeypatch):
         T.load_data()
 
 
-# ============================== 端對端：baseline 一致性 ==============================
+# ============================== End-to-end: baseline consistency ==============================
 def test_fedavg_baseline_matches_attack_module_none(synthetic_dir, synthetic_data, tmp_path, monkeypatch):
-    """在合成資料上跑 HW4 原始 train_fedavg.main()，其 FedAvg 準確率
-    必須等於攻擊程式 attack='none' 的 MTA —— 代表攻擊實驗的 baseline 就是 HW4 原系統。"""
+    """Run the original HW4 train_fedavg.main() on synthetic data; its FedAvg accuracy must equal
+    the attack program's MTA with attack='none' — i.e. the attack experiments' baseline is the original HW4 system."""
     shutil.copytree(synthetic_dir / "data", tmp_path / "data")
-    monkeypatch.setattr(T, "ROOT", tmp_path)          # 輸出寫到暫存目錄，不污染 repo
+    monkeypatch.setattr(T, "ROOT", tmp_path)          # outputs go to a temp directory so the repo is not polluted
     T.main()
     result = json.loads((tmp_path / "results.json").read_text(encoding="utf-8"))
     assert (tmp_path / "predictions.csv").exists()
