@@ -1,6 +1,7 @@
 """
-fl_backdoor_defense.py 的單元測試（規格加分題：防禦機制）：
-座標中位數聚合、範數裁剪、FLDetector 式惡意 client 偵測，以及防禦在合成資料上的效果。
+Unit tests for fl_backdoor_defense.py (bonus part of the spec: defense mechanisms):
+coordinate-wise median aggregation, norm clipping, FLDetector-style malicious-client detection,
+and the effect of the defenses on synthetic data.
 """
 import numpy as np
 import pytest
@@ -14,7 +15,7 @@ def _updates(rng, n=3, shape=(5, 4)):
     return [rng.normal(size=shape) for _ in range(n)]
 
 
-# ============================== aggregate：FedAvg ==============================
+# ============================== aggregate: FedAvg ==============================
 def test_aggregate_none_is_weighted_average():
     rng = np.random.default_rng(0)
     ups, counts, g = _updates(rng), np.array([10, 20, 30]), np.zeros((5, 4))
@@ -29,9 +30,9 @@ def test_aggregate_unknown_defense_falls_back_to_fedavg():
                                D.aggregate(ups, counts, g, "none"))
 
 
-# ============================== aggregate：座標中位數 ==============================
+# ============================== aggregate: coordinate-wise median ==============================
 def test_median_is_coordinatewise():
-    """逐維取中位數；3 個 client 時就是每個座標的『中間值』。"""
+    """Per-coordinate median; with 3 clients this is the *middle value* of each coordinate."""
     a = np.array([[1.0, 9.0], [5.0, 0.0]])
     b = np.array([[2.0, 3.0], [4.0, 7.0]])
     c = np.array([[3.0, 1.0], [6.0, 2.0]])
@@ -40,7 +41,7 @@ def test_median_is_coordinatewise():
 
 
 def test_median_ignores_sample_counts():
-    """中位數不受樣本數權重影響（惡意 client 謊報樣本數也無效）。"""
+    """The median is not affected by sample-count weights (a malicious client lying about its sample count gains nothing)."""
     rng = np.random.default_rng(2)
     ups, g = _updates(rng), np.zeros((5, 4))
     np.testing.assert_array_equal(D.aggregate(ups, np.array([1, 1, 1]), g, "median"),
@@ -48,7 +49,7 @@ def test_median_ignores_sample_counts():
 
 
 def test_median_is_robust_to_single_malicious_outlier():
-    """1 個惡意 client 送出被放大 1e6 倍的更新：FedAvg 被拉爆，中位數仍落在誠實值區間內。"""
+    """One malicious client sends an update scaled by 1e6: FedAvg blows up, while the median stays within the honest range."""
     honest1, honest2 = np.full((3, 4), 1.0), np.full((3, 4), 2.0)
     malicious = np.full((3, 4), 1e6)
     counts, g = np.array([10, 10, 10]), np.zeros((3, 4))
@@ -58,23 +59,23 @@ def test_median_is_robust_to_single_malicious_outlier():
     assert np.all(avg > 1e5)
 
 
-# ============================== aggregate：範數裁剪 ==============================
+# ============================== aggregate: norm clipping ==============================
 def test_normclip_clips_large_deltas_to_median_norm():
-    """偏移範數大於中位數範數的更新會被縮回中位數範數，方向不變。"""
+    """Updates whose offset norm exceeds the median norm are scaled back to the median norm, keeping their direction."""
     g = np.ones((2, 2))
     deltas = [np.full((2, 2), 100.0), np.full((2, 2), 1.0), np.full((2, 2), 2.0)]
     ups = [g + d for d in deltas]
     counts = np.array([1, 1, 1])
     out = D.aggregate(ups, counts, g, "normclip")
 
-    # 中位數範數 = ‖2·1‖ = 4；被裁剪後的惡意偏移 = 2（每個元素），其餘不動
+    # median norm = ‖2·1‖ = 4; the clipped malicious offset = 2 (per element), the others are unchanged
     clipped = [np.full((2, 2), 2.0), np.full((2, 2), 1.0), np.full((2, 2), 2.0)]
     expected = g + np.mean(clipped, axis=0)
     np.testing.assert_allclose(out, expected)
 
 
 def test_normclip_leaves_small_updates_unchanged():
-    """所有更新範數都相同時（皆 ≤ 中位數），範數裁剪等同 FedAvg。"""
+    """When all update norms are equal (all ≤ median), norm clipping is the same as FedAvg."""
     g = np.zeros((2, 3))
     ups = [np.full((2, 3), 1.0), np.full((2, 3), -1.0), np.full((2, 3), 1.0)]
     counts = np.array([3, 1, 2])
@@ -83,7 +84,7 @@ def test_normclip_leaves_small_updates_unchanged():
 
 
 def test_normclip_result_delta_bounded_by_median_norm():
-    """聚合後的整體偏移範數不會超過中位數範數（凸組合 + 三角不等式）。"""
+    """The aggregated offset norm never exceeds the median norm (convex combination + triangle inequality)."""
     rng = np.random.default_rng(3)
     g = rng.normal(size=(6, 4))
     ups = [g + rng.normal(scale=s, size=(6, 4)) for s in (50.0, 1.0, 2.0)]
@@ -92,7 +93,7 @@ def test_normclip_result_delta_bounded_by_median_norm():
     assert np.linalg.norm(out - g) <= np.median(norms) + 1e-9
 
 
-# ============================== detect_malicious（FLDetector 式）==============================
+# ============================== detect_malicious (FLDetector-style) ==============================
 def test_detect_malicious_flags_large_norm_client():
     flagged, scores = D.detect_malicious([10.0, 1.0, 1.2])
     assert flagged == [0]
@@ -101,7 +102,7 @@ def test_detect_malicious_flags_large_norm_client():
 
 
 def test_detect_malicious_robust_z_score_formula():
-    """score = (x − median) / MAD。"""
+    """score = (x − median) / MAD."""
     norms = [3.0, 1.0, 2.0, 2.5, 10.0]
     flagged, scores = D.detect_malicious(norms)
     med = np.median(norms)
@@ -116,20 +117,20 @@ def test_detect_malicious_no_flag_when_all_similar():
 
 
 def test_detect_malicious_identical_norms_no_division_error():
-    """所有範數相同時 MAD=0，靠 +1e-12 避免除以 0，且不應標記任何人。"""
+    """When all norms are equal MAD=0; the +1e-12 avoids division by zero, and nobody should be flagged."""
     flagged, scores = D.detect_malicious([0.5, 0.5, 0.5])
     assert flagged == []
     assert np.all(np.isfinite(scores))
 
 
 def test_detect_malicious_does_not_flag_small_norm_client():
-    """只標記『偏大』的範數；異常偏小（例如 client 沒在訓練）不在此偵測範圍。"""
+    """Only *large* norms are flagged; abnormally small ones (e.g. a client that is not training) are out of scope here."""
     flagged, scores = D.detect_malicious([0.01, 1.0, 1.2])
     assert flagged == []
     assert scores[0] < 0
 
 
-# ============================== 端對端（合成資料）==============================
+# ============================== End-to-end (synthetic data) ==============================
 @pytest.fixture(scope="module")
 def target(synthetic_data):
     return int(np.flatnonzero(synthetic_data[3] == C.TARGET_CLASS)[0])
@@ -137,7 +138,7 @@ def target(synthetic_data):
 
 @pytest.mark.parametrize("attack", ["none", "data_poison", "model_replace"])
 def test_no_defense_matches_attack_module(synthetic_data, target, attack):
-    """defense='none' 時，防禦程式的訓練流程要與攻擊程式完全一致（比較基準公平）。"""
+    """With defense='none', the defense program's training must be identical to the attack program's (fair baseline)."""
     x, y, folds, names = synthetic_data
     d = D.run_experiment(x, y, folds, names, attack, target, "none")
     a = A.run_experiment(x, y, folds, names, attack, target)
@@ -154,7 +155,7 @@ def test_run_experiment_records_mean_norm_per_client(synthetic_data, target):
 
 @pytest.mark.parametrize("attack", ["data_poison", "model_replace"])
 def test_median_defense_reduces_asr(synthetic_data, target, attack):
-    """座標中位數聚合要能壓低後門成功率，同時乾淨準確率不能大幅下降。"""
+    """Coordinate-wise median aggregation must lower the backdoor success rate without a large drop in clean accuracy."""
     x, y, folds, names = synthetic_data
     undefended = D.run_experiment(x, y, folds, names, attack, target, "none")
     defended = D.run_experiment(x, y, folds, names, attack, target, "median")
@@ -163,7 +164,7 @@ def test_median_defense_reduces_asr(synthetic_data, target, attack):
 
 
 def test_detector_ranks_model_replacement_attacker_highest(synthetic_data, target):
-    """FLDetector 式偵測：Model Replacement 攻擊者的平均更新範數異常分數最高。"""
+    """FLDetector-style detection: the Model Replacement attacker has the highest mean-update-norm anomaly score."""
     x, y, folds, names = synthetic_data
     r = D.run_experiment(x, y, folds, names, "model_replace", target, "none")
     _, scores = D.detect_malicious(r["mean_norms"])
